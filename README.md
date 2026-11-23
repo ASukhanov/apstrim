@@ -10,9 +10,8 @@ Logger and extractor of time-series data (e.g. EPICS PVs).
 - Fast online compression.
 - Fast random-access retrieval of data objects for a selected time interval.
 - Simultaneous writing and reading.
-- Typical speed of compressed serialization to a logbook file is 80 MB/s.
-- Deserialization speed is up to 1200 MB/s when the logbook is cached in memory.
 - Basic plotting of logged data.
+- Data layout is hybrid, columnar inside sequentially written data sections.
 
 <img src="/docs/apstrim_file_format.png" width="400">
 
