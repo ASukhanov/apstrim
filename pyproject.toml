@@ -4,9 +4,9 @@ build-backend = "hatchling.build"
 
 [project]
 name = "apstrim"
-version = "4.2.3"
+version = "4.3.0"
 authors = [
-  { name="Andrei Sukhanov", email="cyxandr@gmail.com" },
+  { name="Andrey Sukhanov", email="cyxandr@gmail.com" },
 ]
 description = "Logger and extractor of time-series data (e.g. EPICS PVs or liteServer LDOs)."
 readme = "README.md"
@@ -19,7 +19,7 @@ classifiers = [
 dependencies = [
     "msgpack",
     "liteAccess",
-    "caproto",
+    #"caproto",
     #"p4p",
 ]
 [project.urls]

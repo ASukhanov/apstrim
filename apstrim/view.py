@@ -1,15 +1,26 @@
 """Plot data from the apstrim-generated files."""
-__version__ = 'v4.2.1 2025-10-14'# fixing names of curves of sliced arrays
+# pylint: disable=invalid-name
+# pylint: disable=redefined-outer-name
+# pylint: disable=broad-exception-caught
+# pylint: disable=bare-except
+
+__version__ = 'v4.3.0 2026-11-22'# Major cleanup, pylinting
 #TODO: Cellname did not change on plot after changing it in dataset options
 #TODO: data acquisition stops when section is dumped to disk. Is writing really buffered?
 #TODO: interactive works only for one file
 #TODO: Recall/Save viewing configuration to a file at /operations/app_store/apview/config
 
-import sys, time, argparse, os
-timer = time.perf_counter
+import argparse
+import sys
+import time
+from datetime import datetime
+#import os
+from dataclasses import dataclass
 from importlib import import_module
 from functools import partial
 from collections import deque
+import signal
+
 import numpy as np
 from qtpy import QtWidgets as QW, QtCore, QtGui
 
@@ -17,16 +28,16 @@ import pyqtgraph as pg
 from pyqtgraph.graphicsItems.ViewBox.ViewBoxMenu import ViewBoxMenu
 from pyqtgraph.dockarea import Dock
 from pyqtgraph.dockarea.DockArea import DockArea
-pg.setConfigOption('background', 'w')
-pg.setConfigOption('foreground', 'k')
 
 from apstrim.scan import APScan, __version__ as scanVersion
 from apstrim import helpTxtView
 
 #``````````````````Constants
+pg.setConfigOption('background', 'w')
+pg.setConfigOption('foreground', 'k')
+timer = time.perf_counter
 X,Y = 0,1
 Nano = 1e-9
-Cursors = False
 legalHeaders = ['Directory', 'Abstract', 'Index']
 SymbolCodes = ' ostd+x'
 TxtColor = (0,128,128)# color of the plot texts
@@ -35,14 +46,18 @@ XRangeTooLarge = 500000# Generates warning when symbols enabled.
 #``````````````````Module properties```````````````````````````````````````````
 qWin = None
 
-class C():
-    curves = {}
+
+@dataclass
+class C_():
+    """Container for global variables"""
+    curves = {}# key: pvName, value: CurveProperties
     config = None
-    dockArea = None
+    dockArea = None# docks could be defined in config file
     dockList = []
     legends = {}
 
 class CurveProperties():
+    """Container for properties of a curve"""
     def __init__(self, cell:str, dock:int, enabled:bool, color:list, width:int,
                 symbol:str, symbolSize):
         self.cell = cell
@@ -57,36 +72,45 @@ class CurveProperties():
         return f'(cell:{self.cell}, dock:{self.dock}, enabled:{self.enabled}, color:{self.color}, width:{self.width}, symbol:{self.symbol}, swidth:{self.symbolSize})'
 
 #``````````````````Helper methods
-def printTime():    return time.strftime("%m%d:%H%M%S")
-def printi(msg):    print((f'inf_view@{printTime()}: '+msg))
+def printTime():
+    return time.strftime("%m%d:%H%M%S")
+def printi(msg):
+    print((f'inf_view@{printTime()}: '+msg))
 def printv(msg):
     if APScan.Verbosity >= 1:
         print(f'DBG_view1: {msg}')
 def printvv(msg):
     if APScan.Verbosity >= 2:
         print(f'DBG_view2: {msg}')
-def printw(msg): print((f'WAR_view@{printTime()}: '+msg))
-def printe(msg): print((f'ERR_view@{printTime()}: '+msg))
+def printw(msg):
+    print((f'WAR_view@{printTime()}: '+msg))
+def printe(msg):
+    print((f'ERR_view@{printTime()}: '+msg))
 def _croppedText(txt, limit=400):
     if len(txt) > limit:
         txt = txt[:limit]+'...'
     return txt
 def listOfPargsItems(txt):
-    items = [] if txt == 'all'\
+    """Convert pargs.items string to list of integers"""
+    _items = [] if txt == 'all'\
       else [int(i) for i in txt.split(',')]
-    return items
+    return _items
 
 #``````````````````Below is QApplication-related code`````````````````````````
 qApp = pg.mkQApp()
 qApp.setStyle('Fusion')
 
-C.dockArea = DockArea()
+C_.dockArea = DockArea()
 class MainWindow(QW.QMainWindow):
+    """Main window of the application"""
     def closeEvent(self,event):
+        """Close all windows on exit"""
         print('Closing all windows')
-        try:    C.statisticsWindow.close()
+        try:
+            C_.statisticsWindow.close()
         except: pass
-        try:    C.helpWin.close()
+        try:
+            C_.helpWin.close()
         except: pass
         event.accept()
 
@@ -94,8 +118,8 @@ class MainWindow(QW.QMainWindow):
 class CustomViewBox(pg.ViewBox):
     ''' defines actions, activated on the right mouse click in the dock
     '''
-    def __init__(self, dockNum:int):
-        self.dockNum = dockNum
+    def __init__(self, _dockNum:int):
+        self.dockNum = _dockNum
 
         # call the init method of the parent class
         super(CustomViewBox, self).__init__()
@@ -103,22 +127,20 @@ class CustomViewBox(pg.ViewBox):
         self.setMouseMode(pg.ViewBox.RectMode)
 
         self.menu = None
-        if Cursors:
-            self.cursors = set()
         self.unzooming = False
         self.rangestack = deque([],10) #stack of 10 of view ranges
 
     def raiseContextMenu(self, ev):
-        # Let the scene add on to the end of our context menu
+        """Let the scene add on to the end of our context menu"""
         menuIn = self.getContextMenus()        
         menu = self.scene().addParentContextMenus(self, menuIn, ev)
         menu.popup(ev.screenPos().toPoint())
         return True
 
-    def getContextMenus(self, event=None):
-        ''' This method will be called when this item's children want to raise
+    def getContextMenus(self, _event=None):
+        """ This method will be called when this item's children want to raise
         a context menu that includes their parents' menus.
-        '''
+        """
         if self.menu:
             printv('menu exist')
             return self.menu
@@ -126,19 +148,13 @@ class CustomViewBox(pg.ViewBox):
         self.menu = ViewBoxMenu(self)
         self.menu.setTitle(f'{self.dockNum}: options..')
 
-        if Cursors:
-            cursorMenu = self.menu.addMenu('Add Cursor')
-            for cursor in ['Vertical','Horizontal']:
-                action = cursorMenu.addAction(cursor)
-                action.triggered.connect(partial(self.cursorAction,cursor))
-        
         # Add Curve
         #action = self.menu.addAction('Add curve')
         #action.triggered.connect(self.action_add_curve)
 
         # unzoom last
         unzoom = self.menu.addAction("&UnZoom")
-        unzoom.triggered.connect(lambda: self.unzoom())
+        unzoom.triggered.connect(self.unzoom)
 
         # Datasets options dialog
         setDatasets = self.menu.addAction('Datasets Options')
@@ -167,7 +183,7 @@ class CustomViewBox(pg.ViewBox):
             lambda: self.set_label('left',self.labelYGui))
         labelY.setDefaultWidget(self.labelYGui)
         self.menu.addAction(labelY)
-                   
+
         backgroundAction = QW.QWidgetAction(self.menu)
         backgroundGui = QW.QCheckBox('Black background')
         backgroundGui.stateChanged.connect(
@@ -179,44 +195,17 @@ class CustomViewBox(pg.ViewBox):
         legenAction = QW.QWidgetAction(self.menu)
         legendGui = QW.QCheckBox('Legend')
         legendGui.setChecked(True)
-        legendGui.stateChanged.connect(lambda x: self.set_legend(x))
+        legendGui.stateChanged.connect(lambda x:self.set_legend(x))
         legenAction.setDefaultWidget(legendGui)
         self.menu.addAction(legenAction)
         return self.menu
 
-    def cursorAction(self, direction):
-        angle = {'Vertical':90, 'Horizontal':0}[direction]
-        plotWidget = C.dockList[cc.dock]['dock'].widgets[0]
-        vid = {'Vertical':0, 'Horizontal':1}[direction]
-        vr = plotWidget.getPlotItem().viewRange()
-        #print(f'vid: {vid,vr[vid]}')
-        pos = (vr[vid][1] + vr[vid][0])/2.
-        pen = pg.mkPen(color='b', width=1, style=QtCore.Qt.DotLine)
-        cursor = pg.InfiniteLine(pos=pos, pen=pen, movable=True, angle=angle
-        , label=str(round(pos,3)))
-        cursor.sigPositionChangeFinished.connect(\
-        (partial(self.cursorPositionChanged,cursor)))
-        self.cursors.add(cursor)
-        pwidget.addItem(cursor)
-
-    def cursorPositionChanged(self, cursor):
-        pos = cursor.value()
-        horizontal = cursor.angle == 0.
-        #pwidget = gMapOfPlotWidgets[self.dockName]
-        #viewRange = pwidget.getPlotItem().viewRange()[horizontal]
-        plotWidget = C.dockList[cc.dock]['dock'].widgets[0]
-        viewRange = plotWidget.getPlotItem().viewRange()[horizontal]
-        if pos > viewRange[1]:
-            pwidget.removeItem(cursor)
-            self.cursors.remove(cursor)
-        else:
-            cursor.label.setText(str(round(pos,3)))
-            
     def set_label(self,side,labelGui):
-        dock,label = self.dockNum,str(labelGui.text())
+        """Set label of the axis, side='bottom' or 'left'"""
+        _dock,label = self.dockNum,str(labelGui.text())
         #print(f'Changed_label {side}: {dock,label}')
-        plotWidget = C.dockList[self.dockNum]['dock'].widgets[0]
-        plotWidget.setLabel(side,label, units='')
+        _plotWidget = C_.dockList[self.dockNum]['dock'].widgets[0]
+        _plotWidget.setLabel(side,label, units='')
         # it might be useful to return the prompt back:
         #labelGui.setText('LabelX' if side=='bottom' else 'LabelY')
 
@@ -228,6 +217,7 @@ class CustomViewBox(pg.ViewBox):
         pass
 
     def unzoom(self):
+        """Unzoom to the previous view range"""
         try:
             if not self.unzooming:
                 self.rangestack.pop()
@@ -242,34 +232,37 @@ class CustomViewBox(pg.ViewBox):
             update=True, disableAutoRange=True)
 
 def set_legend(dockNum:int, state:bool):
+    """Add or remove legend from the dock"""
     if state: # legend enabled
         #print(f'add legends to dock{dockNum}')
-        plotWidget = C.dockList[dockNum]['dock'].widgets[0]
-        listOfItems = plotWidget.getPlotItem().listDataItems()
+        _plotWidget = C_.dockList[dockNum]['dock'].widgets[0]
+        listOfItems = _plotWidget.getPlotItem().listDataItems()
         l = pg.LegendItem((100,60), offset=(70,30), verSpacing=-10,
             labelTextColor=TxtColor)  # args are (size, offset)
-        l.setParentItem(plotWidget.graphicsItem())
-        C.legends[dockNum] = l
-        for item in listOfItems:
-            iname = item.name()
-            l.addItem(item, iname)
+        l.setParentItem(_plotWidget.graphicsItem())
+        C_.legends[dockNum] = l
+        for _item in listOfItems:
+            iname = _item.name()
+            l.addItem(_item, iname)
     else: # legend disabled
         #print(f'remove legend from dock{dockNum}')
         try:    
-            C.legends[dockNum].scene().removeItem(C.legends[dockNum])
-            del C.legends[dockNum]
+            C_.legends[dockNum].scene().removeItem(C_.legends[dockNum])
+            del C_.legends[dockNum]
         except Exception as e:
             printe(f'failed to remove legend {dockNum}: {e}')
 #,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
 class DateAxis(pg.AxisItem):
     """Time scale for plotItem"""
-    def tickStrings(self, values, scale, spacing):
+    def tickStrings(self, values, _scale, _spacing):
+        """Return a list of strings to use as tick labels for the given values."""
         strns = []
         if len(values) == 0: 
             return ''
         rng = max(values)-min(values)
         #if rng < 120:
         #    return pg.AxisItem.tickStrings(self, values, scale, spacing)
+        string = '%H:%M:%S'
         if rng < 3600*24:
             string = '%d %H:%M:%S'
         elif rng >= 3600*24 and rng < 3600*24*30:
@@ -287,42 +280,45 @@ class DateAxis(pg.AxisItem):
 
 #``````````Shorthcut handlers
 def shortcutHelp():
+    """Show help text in a popup window"""
     #print(f'>shortcutHelp: {helpTxtView.txt}')
-    C.helpWin = PopupHelp()
-    C.helpWin.label.setText(helpTxtView.txt)
-    C.helpWin.show()
-
-    for pvName,cc in C.curves.items():
-        data = cc.plotDataItem.getData()
+    C_.helpWin = PopupHelp()
+    C_.helpWin.label.setText(helpTxtView.txt)
+    C_.helpWin.show()
 
 def shortcutStatistics():
+    """Show statistics of the curves in a popup window"""
     sl = get_statistics()
-    try:    statWindow = C.statisticsWindow
-    except:
-        header = ['Cell','Parameter','From','To','Mean','StDev','Peak2Peak']
-        C.statisticsWindow = TableWindow(sl, header)
-        statWindow = C.statisticsWindow
+    try:
+        statWindow = C_.statisticsWindow
+    except Exception:
+        _header = ['Cell','Parameter','From','To','Mean','StDev','Peak2Peak']
+        C_.statisticsWindow = TableWindow(sl, _header)
+        statWindow = C_.statisticsWindow
     statWindow.model.refresh_data(sl)
     statWindow.show()
 
 def shortcutUnzoom():
-    for dockNum in range(len(C.dockList)):
+    """Unzoom all docks"""
+    for _dockNum in range(len(C_.dockList)):
         #vb = PVPlot.mapOfPlotWidgets[dockNum].getPlotItem().getViewBox()
-        vb = C.dockList[cc.dock]['dock'].widgets[0].getViewBox()
+        vb = C_.dockList[cc.dock]['dock'].widgets[0].getViewBox()
         vb.unzoom()
-        
-def xRange(plotDataItem):
-    # return left and right indexes of visual range of X array of plotDataItem
-    vr = plotDataItem.getViewBox().viewRange()
-    x,y = plotDataItem.getData()
+
+def xRange(_plotDataItem):
+    """Return left and right indexes of visual range of X array of plotDataItem"""
+    vr = _plotDataItem.getViewBox().viewRange()
+    x,y = _plotDataItem.getData()
     ileft = np.argmax(x>vr[X][0])
     iright = np.argmax(x>vr[X][1])
-    if iright == 0: iright = len(x)-1
+    if iright == 0: 
+        iright = len(x)-1
     return ileft,iright
 
 def get_statistics():
+    """Return list of statistics of the curves"""
     statList = []
-    for pvName,cc in C.curves.items():
+    for pvName,cc in C_.curves.items():
         if not cc.enabled:
             continue
         plotDataItem = cc.plotDataItem
@@ -354,15 +350,19 @@ class PopupHelp(QW.QWidget):
         self.setLayout(layout)
 
 class TableModel(QtCore.QAbstractTableModel):
+    """Model for QTableView"""
     def __init__(self, data, headers):
-        super(TableModel, self).__init__()
+        super().__init__()
         self._data = data
         self.headers = headers
 
     def headerData(self, section: int, orientation: QtCore.Qt.Orientation, role=QtCore.Qt.DisplayRole):
+        """Return header data for the table view"""
         if role == QtCore.Qt.DisplayRole and orientation == QtCore.Qt.Horizontal:
-            try:    r = self.headers[section]
-            except: r = f's{section+1}'
+            try:
+                r = self.headers[section]
+            except Exception:
+                r = f's{section+1}'
             return r
 
     def data(self, index, role):
@@ -393,7 +393,7 @@ class TableWindow(QW.QWidget):
     This "window" is a QWidget. If it has no parent, it
     will appear as a free-floating window.
     """
-    def __init__(self, data, headers=[]):
+    def __init__(self, data, headers):
         super().__init__()
         self.setWindowTitle(f'Statistics of {pargs.files[0]}')
         layout = QW.QVBoxLayout()
@@ -450,7 +450,6 @@ pargs = parser.parse_args()
 APScan.Verbosity = pargs.verbose
 
 #``````````````arrange keyboard interrupt to kill the program from terminal.
-import signal
 signal.signal(signal.SIGINT, signal.SIG_DFL)
 
 allExtracted = []
@@ -467,7 +466,7 @@ if pargs.file is not None:
     except ModuleNotFoundError as e:
         printe(f'Trying to import {pargs.configDir}/{fn}: {e}')
         sys.exit(0)
-    C.config = ConfigModule
+    C_.config = ConfigModule
 #`````````````````````````````````````````````````````````````````````````````
 def change_datasetOptions():
     """Dialog Plotting Options"""
@@ -485,11 +484,10 @@ def change_datasetOptions():
     tbl.setSizeAdjustPolicy(
         QW.QAbstractScrollArea.AdjustToContents)
 
-    for row,items, in enumerate(C.curves.items()):
+    for row,items, in enumerate(C_.curves.items()):
         pvName,curveProp = items
         curveName = curveProp.cell
         tbl.insertRow(row)
-        printv(f'curveName:{curveName}')
 
         # Checkbox
         col = 0
@@ -504,7 +502,7 @@ def change_datasetOptions():
         col+=1
         item = QW.QLineEdit(curveName)
         item.setToolTip('Curve name, you can change it')
-        item.textEdited.connect(partial(change_cell, pvName))
+        item.editingFinished.connect(partial(change_cell, pvName, item.text()))
         tbl.setCellWidget(row, col, item)
 
         # Dock
@@ -516,10 +514,7 @@ def change_datasetOptions():
 
         # PV name
         col+=1
-        printv(f'pv:{pvName}')
-        txt = pvName[-24:]
-        txt = txt[:12]+'\n'+txt[12:]
-        #txt = pvName
+        txt = pvName
         item = QW.QTableWidgetItem(txt)
         #item.setTextAlignment(QtCore.Qt.AlignCenter)
         #DNW#item.setWordWrap(True)
@@ -548,8 +543,10 @@ def change_datasetOptions():
         combo = QW.QComboBox()
         for symbol in SymbolCodes:
             combo.addItem(symbol)
-        try:    index = SymbolCodes.index(curveProp.symbol)
-        except: index = 0
+        try:    
+            index = SymbolCodes.index(curveProp.symbol)
+        except Exception:
+            index = 0
         combo.setCurrentIndex(index)
         #combo.setObjectName(curveName)
         combo.currentIndexChanged.connect(partial(change_symbol, pvName))
@@ -571,10 +568,10 @@ def change_datasetOptions():
     dialogWidth = tbl.horizontalHeader().length() + dy
     dialogHeight = tbl.verticalHeader().length()   + dy
 
-    bb = QW.QDialogButtonBox(QW.QDialogButtonBox.Ok, parent=dlg)# | QW.QDialogButtonBox.Save, parent=dlg)
-    bb.accepted.connect(dlg.accept)
-    bb.move(150, dialogHeight)
-    dialogHeight += 32
+    #bb = QW.QDialogButtonBox(QW.QDialogButtonBox.Ok, parent=dlg)# | QW.QDialogButtonBox.Save, parent=dlg)
+    #bb.accepted.connect(dlg.accept)
+    #bb.move(150, dialogHeight)
+    #dialogHeight += 32
     dlg.setMinimumSize(dialogWidth, dialogHeight)
     dlg.exec_()
 
@@ -582,16 +579,18 @@ def change_datasetOptions():
 #    print('Save clicked')
 
 def change_cell(pvName, txt):
-    #print(f'change_cell: {pvName, txt}')
-    C.curves[pvName].cell = txt
+    """Change cell name of the curve"""
+    print(f'change_cell not implemented yet: {pvName, txt}')#TODO: implement changing cell name in the plot and in the C_.curves dictionary
+    C_.curves[pvName].cell = txt
 
 def change_enable(pvName, state):
-    C.curves[pvName].enabled = state
-    if len(C.dockList) == 0:# This is interactive case
+    """Enable/disable plotting of the curve"""
+    C_.curves[pvName].enabled = state
+    if len(C_.dockList) == 0:# This is interactive case
         return
-    cc = C.curves[pvName]
-    plotWidget = C.dockList[cc.dock]['dock'].widgets[0]
-    plotDataItem = C.curves[pvName].plotDataItem
+    cc = C_.curves[pvName]
+    plotWidget = C_.dockList[cc.dock]['dock'].widgets[0]
+    plotDataItem = C_.curves[pvName].plotDataItem
     if plotDataItem is None:
         return
     if state == False:
@@ -600,8 +599,9 @@ def change_enable(pvName, state):
         plotWidget.addItem(plotDataItem)
 
 def change_color(pvName, color):
+    """Change color of the curve"""
     clist = list(color.color().getRgb())
-    cc = C.curves[pvName]
+    cc = C_.curves[pvName]
     cc.color = clist
     if cc.plotDataItem is not None:
         cc.plotDataItem.setPen(pg.mkPen(cc.color, width=cc.width))
@@ -609,7 +609,8 @@ def change_color(pvName, color):
         cc.plotDataItem.setSymbolPen(cc.color)
 
 def change_width(pvName, v):
-    cc = C.curves[pvName]
+    """Change width of the curve"""
+    cc = C_.curves[pvName]
     cc.width = v
     if cc.plotDataItem is not None:
         if v == 0:
@@ -618,13 +619,14 @@ def change_width(pvName, v):
             cc.plotDataItem.setPen(pg.mkPen(cc.color, width=cc.width))
 
 def change_symbol(pvName, v):
-    cc = C.curves[pvName]
+    """Change symbol of the curve"""
+    cc = C_.curves[pvName]
     if cc.plotDataItem is not None:
         x,y = cc.plotDataItem.getData()
         if len(x) > XRangeTooLarge:
             mb = QW.QMessageBox()
             mb.setIcon(QW.QMessageBox.Warning)
-            mb.setText(f'Using Symbols in large plot\n will slow down the plotting')
+            mb.setText('Using Symbols in large plot\n will slow down the plotting')
             mb.setWindowTitle("Symbols in large array")
             mb.setStandardButtons(QW.QMessageBox.Ok | QW.QMessageBox.Cancel)
             returnValue = mb.exec()
@@ -638,7 +640,7 @@ def change_symbol(pvName, v):
         cc.plotDataItem.setSymbol(symbol)
 
 def change_symbolSize(pvName, v):
-    cc = C.curves[pvName]
+    cc = C_.curves[pvName]
     cc.symbolSize = v
     if cc.plotDataItem is not None:
         #if not isXRangeTooLarge(cc.plotDataItem):
@@ -648,7 +650,7 @@ def pathName(fileName):
     r = fileName
     if not '/' in r:
         r = f'{pargs.apstrim}/{fileName}'
-    return(r)
+    return r
 #,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
 # Select logbooks
 if len(pargs.files) == 0:
@@ -667,48 +669,51 @@ if len(pargs.files) == 0:
     print(f'Logbook selected: {fname}')
     pargs.files = [fname]
 
-# Fill C.curves with all items
+# Fill C_.curves with items, specisied in pargs.items or all items if pargs.items is None
 printv(f'Scanning first file in sequence: {pathName(pargs.files[0])}')
 header0 = APScan(pathName(pargs.files[0])).get_headers()
 items = header0['Index']
 printv(f'Items in first logobook: {items}')
-
+pargsItems = listOfPargsItems(pargs.items) if pargs.items is not None else []
 def hsvToRgb(idx, maxColors, offset=2/3):
-    # stepping through hsv color space, starting from offset (2/3 is blue).
+    """stepping through hsv color space, starting from offset (2/3 is blue)."""
     return list(pg.hsvColor((offset+idx/maxColors)%1.).getRgb())
-
 for i,item in enumerate(items):
+    if not i in pargsItems and len(pargsItems) != 0:
+        continue
     _slice = ''
     it = item
     if '[' in it:
         it,_slice = it.rsplit('[',2)
         _slice = '['+ _slice
     cell = it.rsplit(':',1)[1] + _slice
-    lcolor = hsvToRgb(i, len(items))
-    C.curves[item] = CurveProperties(cell, 0, False, lcolor, 1, None,
+    lcolor = hsvToRgb(i, len(pargsItems) if len(pargsItems) != 0 else len(items))
+    C_.curves[item] = CurveProperties(cell, 0, True, lcolor, 1, None,
          DefaultSymbolSize)
-#printv(f'curves: {C.curves.keys()}')
+#printv(f'curves: {C_.curves.keys()}')
 
 def register_dock(dockNum:int):
+    """Register a new dock in the main window"""
     dockName = str(dockNum)
     dock = Dock(dockName, size=(500,200), hideTitle=True)
     vb = CustomViewBox(dockNum)
-    try:    vb.setYRange(C.config.YMINIMUM, C.config.YMAXIMUM)
-    except: pass
+    try:
+        vb.setYRange(C_.config.YMINIMUM, C_.config.YMAXIMUM)
+    except Exception:
+        pass
     #Exception as e:
     #    printw(f'in setYRange: {e}')        
     ax = {'bottom':DateAxis(orientation='bottom')}
     plotWidget = pg.PlotWidget(title=None, name=dockName, viewBox=vb, axisItems=ax)#, plotItem=plotItem)
     dock.addWidget(plotWidget)
-    C.dockList.append({'dock':dock, 'curves':[]})
+    C_.dockList.append({'dock':dock, 'curves':[]})
     plotWidget = dock.widgets[0]
     if dockNum == 0:
-        C.dockArea.addDock(dock, 'right', closable=True)
+        C_.dockArea.addDock(dock, 'right', closable=True)
     else:
-        C.dockArea.addDock(dock, 'top', C.dockList[-2]['dock'],
-                        closable=True) #TODO:closable does not work
+        C_.dockArea.addDock(dock, 'top', C_.dockList[-2]['dock'],
+            closable=True) #TODO:closable does not work
         plotWidget.setXLink('0')
-    curveCount = 0
     return dock
 
 # Configuration from command line
@@ -717,15 +722,15 @@ if pargs.items is not None:
         register_dock(0)
         items = listOfPargsItems(pargs.items)
         i = -1
-        for pvName,cc in C.curves.items():
+        for pvName,cc in C_.curves.items():
             i += 1
             if i in items or len(items) == 0:
                 cc.enabled = True
-                C.dockList[0]['curves'].append(pvName)
+                C_.dockList[0]['curves'].append(pvName)
 else:
     # Configuration from file
-    if C.config is not None:
-        for dockNum,curveMap in enumerate(C.config.DOCKS):
+    if C_.config is not None:
+        for dockNum,curveMap in enumerate(C_.config.DOCKS):
             #print(f'add_curves to dock{dockNum}, {curveMap}')
             #print(f'dw: {dock.widgets}')
             register_dock(dockNum)
@@ -733,42 +738,42 @@ else:
             i = 0
             for cell,pvName in curveMap.items():
                 #print(f'color {i} of {pvName}')
-                if not pvName in C.curves:
+                if not pvName in C_.curves:
                     printw(f'There is no item {pvName} in the logbook')
                     continue
                 lcolor = hsvToRgb(i, maxColors)
                 printv(f'adding curve {pvName}{lcolor} as {cell} to dock {dockNum}')
-                C.curves[pvName].cell = cell
-                C.curves[pvName].dock = dockNum
-                C.curves[pvName].enabled = True
-                C.curves[pvName].color = lcolor
-                C.dockList[dockNum]['curves'].append(pvName)
+                C_.curves[pvName].cell = cell
+                C_.curves[pvName].dock = dockNum
+                C_.curves[pvName].enabled = True
+                C_.curves[pvName].color = lcolor
+                C_.dockList[dockNum]['curves'].append(pvName)
                 i += 1
     # Interactive configuration
     elif pargs.interactive:
         change_datasetOptions()
-        #print(f'C.curves: {C.curves.keys()}')
+        #print(f'C_.curves: {C_.curves.keys()}')
         register_dock(0)
-        for pvName in C.curves:
-            C.dockList[0]['curves'].append(pvName)
+        for pvName in C_.curves:
+            C_.dockList[0]['curves'].append(pvName)
 
     # Update list of required items for scan in pargs.items
     s = ''
-    for i,pvName in enumerate(C.curves):
-        if C.curves[pvName].enabled:
-            printv(f'Enabled {i}: {C.curves[pvName].cell}')
+    for i,pvName in enumerate(C_.curves):
+        if C_.curves[pvName].enabled:
+            printv(f'Enabled {i}: {C_.curves[pvName].cell}')
             s += str(i)+','
     pargs.items = s[:-1]
     print(f'Index list of requested items from the apstrim: {pargs.items}')
 
-printv(f'dockList: {C.dockList}')
+printv(f'dockList: {C_.dockList}')
 
 # Process files headers
 for fileName in pargs.files:
     apscan = APScan(pathName(fileName))
     print(f'Processing {fileName}, size: {round(apscan.logbookSize*1e-6,3)} MB')
     headers = apscan.get_headers()
-    
+
     if pargs.header != '':
         if pargs.header is None: pargs.header = 'All'
         #pargs.header = pargs.header.capitalize()
@@ -783,7 +788,6 @@ for fileName in pargs.files:
                 d = {i:v for i,v in enumerate(d)}
             elif header == 'Directory':                
                 def seconds2Datetime(ns:int):
-                    from datetime import datetime
                     dt = datetime.fromtimestamp(ns)
                     return dt.strftime('%y%m%d_%H%M%S') 
                 d = {seconds2Datetime(ns):v for ns,v in d.items()}
@@ -812,10 +816,10 @@ pg.setConfigOption('foreground', 'k')
 
 #,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
 #``````````````````Graphics Layout````````````````````````````````````````````
-if len(C.dockList) > 0:
+if len(C_.dockList) > 0:
     #qWin = pg.GraphicsLayoutWidget()
     qWin = MainWindow()
-    qWin.setCentralWidget(C.dockArea)
+    qWin.setCentralWidget(C_.dockArea)
     qWin.resize(800,600)
     qWin.show()
 
@@ -826,7 +830,7 @@ if len(C.dockList) > 0:
     shortcut.activated.connect(shortcutStatistics)
     shortcut = QW.QShortcut(QtGui.QKeySequence("Ctrl+U"), qWin)
     shortcut.activated.connect(shortcutUnzoom)
-    try:    winTitle = C.config.TITLE
+    try:    winTitle = C_.config.TITLE
     except:
         winTitle =\
             pargs.files[0] if len(pargs.files)==1 else pargs.files[0]+'...'
@@ -840,7 +844,7 @@ for extracted in allExtracted:
     for key,ptv in extracted.items():
         lts = [timer()]
         par = ptv['par']
-        pen = pg.mkPen(color=C.curves[par].color, width=C.curves[par].width)#, style=QtCore.Qt.DotLine)
+        pen = pg.mkPen(color=C_.curves[par].color, width=C_.curves[par].width)#, style=QtCore.Qt.DotLine)
         idx += 1
         timestamps = ptv['times']
         nTStamps = len(timestamps)
@@ -848,8 +852,10 @@ for extracted in allExtracted:
         if len(y) == 0:
             continue
         # check if y is array of numbers
-        if APScan.Verbosity >= 2:   printvv(f'y: {y}')
-        try:    y0dtype = y[0].dtype
+        if APScan.Verbosity >= 2:
+            printvv(f'y: {y}')
+        try:
+            y0dtype = y[0].dtype
         except:
             printw(f'Corrupted data {par}? y[0] is not numpy but {type(y[0])}')
             continue
@@ -876,23 +882,25 @@ for extracted in allExtracted:
             for i,tstamp in enumerate(timestamps):
                 #print(f'ndarray of {par}: {i,len(y)}')
                 ly = len(y[i])
-                try:    spread = (timestamps[i+1] - tstamp)/2
-                except: pass
+                try:
+                    spread = (timestamps[i+1] - tstamp)/2
+                except:
+                    pass
                 x.append(np.linspace(tstamp, tstamp+spread, ly))
             x = np.array(x).flatten()
             y = np.array(y).flatten()
         lts.append(timer())
         nn = len(x)
-        if len(C.dockList) == 0:
+        if len(C_.dockList) == 0:
             continue
         lts.append(timer())
         print(f"Graph[{key}]: {par}, {nTStamps} tstamps, {nn} points, dt={[round(i,3) for i in (lts[1]-lts[0], lts[2]-lts[1])]}")
-        
+
         if nTStamps < 2:
             continue
         nPoints += nn
-        cc = C.curves[par]
-        plotWidget = C.dockList[cc.dock]['dock'].widgets[0]
+        cc = C_.curves[par]
+        plotWidget = C_.dockList[cc.dock]['dock'].widgets[0]
         #print(f'pw {cc.cell}: {plotWidget}')
         symPen,symBrush = pen.color(), pen.color()
         sym = None if nn > XRangeTooLarge else cc.symbol
@@ -908,44 +916,10 @@ for extracted in allExtracted:
         except Exception as e:
             print(f'WARNING: plotting is not supported for item {key}: {e}')
 
-    for dockNum in range(len(C.dockList)):
+    for dockNum in range(len(C_.dockList)):
         set_legend(dockNum, True)
-operation = 'Plotting' if len(C.dockList) > 0 else 'Scanning'
+operation = 'Plotting' if len(C_.dockList) > 0 else 'Scanning'
 print(f'{operation} time of {nPoints} points: {round(timer()-ts,3)} s')
 
-if Cursors:
-    cursors = set()
-    def add_cursor(direction):
-        global cursor
-        angle = {'Vertical':90, 'Horizontal':0}[direction]
-        vid = {'Vertical':0, 'Horizontal':1}[direction]
-        viewRange = plotItem.viewRange()
-        pos = (viewRange[vid][1] + viewRange[vid][0])/2.
-        pen = pg.mkPen(color='y', width=1, style=pg.QtCore.Qt.DotLine)
-        cursor = pg.InfiniteLine(pos=pos, pen=pen, movable=True, angle=angle
-        , label=str(round(pos,3)))
-        cursor.sigPositionChangeFinished.connect(\
-        (partial(cursorPositionChanged,cursor)))
-        cursors.add(cursor)
-        plotItem.addItem(cursor)
-        cursorPositionChanged(cursor)
-
-    def cursorPositionChanged(cursor):
-        pos = cursor.value()
-        horizontal = cursor.angle == 0.
-        viewRange = plotItem.viewRange()[horizontal]
-        if pos > viewRange[1]:
-            plotItem.removeItem(cursor)
-            cursors.remove(cursor)
-        else:
-            if horizontal:
-                text = str(round(pos,3))
-            else:
-                text = time.strftime('%H:%M:%S', time.localtime(pos))
-            cursor.label.setText(text)
-
-    add_cursor('Vertical')
-    add_cursor('Horizontal')
-
-if len(C.dockList) > 0:
+if len(C_.dockList) > 0:
     qApp.exec_()
