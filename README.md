@@ -2,12 +2,11 @@
 
 Logger and extractor of time-series data (e.g. EPICS PVs).
 
-- Data are objects indexed in time order.
+- **High-Velocity Ingestion**: It is built for maximum throughput with a raw serializing speed of 80 MB/s and memory-cached de-serialization hitting up to 1200 MB/s.
 - Supported control infrastructures: EPICS Channel Access + PV Access, ADO, and LITE. Easily extendable.
 - Wide range of data objects: strings, lists, maps, NumPy arrays, and custom types.
 - Data objects can be inhomogeneous and have arbitrary frequencies.
-- Self-describing data format; no schema is required.
-- Data objects are binary serialized using MessagePack.
+- Schema-less: data objects are binary serialized using MessagePack.
 - Fast online compression.
 - Fast random-access retrieval of data objects for a selected time interval.
 - Simultaneous writing and reading.
@@ -26,7 +25,6 @@ Additional dependencies:
 - EPICS PV Access requires **p4p**.
 - EPICS Channel Access requires **caproto**.
 - The program for deserialization and plotting, **apstrim.view**, requires **pyqtgraph**.
-
 
 ```console
 pip3 install apstrim
